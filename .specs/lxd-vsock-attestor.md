@@ -4,7 +4,7 @@ Dec 8, 2026 · @Bernardo Pastorelli
 
 | Field | Value |
 |---|---|
-| Status | Draft v0.2, approved Dec 8, 2026. Gates V1–V6 (*Testing → Validation gates*) MUST be resolved before the code that depends on them (the issuer's identification) |
+| Status | Draft v0.2, approved Dec 8, 2026. Gates V3, V4, V6 and V8 resolved on a container-only host; V1, V2, V5 and the guest side of V4 are open. Gates V1–V6 (*Testing → Validation gates*) MUST be resolved before the code that depends on them (the issuer's identification) |
 | Components | Host issuer daemon + Agent NodeAttestor plugin + Server NodeAttestor plugin |
 | Plugin name | `lxd_vsock` (both sides) |
 | Binaries | `lxd-vsock-issuer` (LXD host, one per host or cluster member), `lxd-vsock-agent-plugin` (SPIRE Agent), `lxd-vsock-server-plugin` (SPIRE Server) |
@@ -19,6 +19,7 @@ Dec 8, 2026 · @Bernardo Pastorelli
 
 | Version | Changes |
 |---|---|
+| v0.2 (results) | Gates V3, V4, V6, V8 run (*Gate results*); V8 added, the issuer refuses CIDs 0–2. |
 | v0.2 | Approved. `github.com/mdlayher/vsock` adopted; shared server code moved to `internal/plugin/server/lxdserver`; open points closed. |
 | v0.1 | Initial draft. Decisions taken with the owner on Dec 8, 2026: VMs **and** containers; JWT bound to a server nonce; server re-checks the JWT against the LXD API; static per-issuer public keys; only root in the instance may obtain a JWT; separate binaries. |
 
@@ -153,7 +154,7 @@ The JWT states who asked; the SPIRE server re-reads everything it asserts from L
 
 **VM (vsock).** The issuer accepts on `AF_VSOCK`, any CID, port `vsock_port` (default 9441 **[V:V5]**: no clash with LXD's own vsock ports). The peer is the remote CID. The issuer:
 
-1. refuses a source port ≥ 1024 (AV4: caller not root);
+1. refuses a peer CID of 0, 1 or 2 (reserved: a container reaches the listener as CID 1, gate V8) and a source port ≥ 1024 (AV4: caller not root);
 2. lists the instances on this member (`GET /1.0/instances?recursion=1&all-projects=true`, filtered by `location` on a cluster) and keeps the running VMs whose `volatile.vsock_id` equals the CID; exactly one, otherwise refuse (fail closed);
 3. applies `allowed_projects` if configured.
 
@@ -304,7 +305,7 @@ NodeAttestor "lxd_vsock" {
 - Fuzz: issuer request decoder, JWT claim decoding, `lxdvsockv1` decoders, cgroup line parser; seeds via `f.Add`.
 - Benchmarks: issuer token issuance, server JWT verification.
 
-### Validation gates (lab, LXD 5.21 and 6.x, before dependent code)
+### Validation gates (lab, before dependent code)
 
 | Gate | Question | Method |
 |---|---|---|
@@ -314,11 +315,24 @@ NodeAttestor "lxd_vsock" {
 | V4 | Can a non-root process in a VM bind a vsock port < 1024? | Guest test |
 | V5 | Is port 9441 free of LXD's vsock use on host and guest? | `ss --vsock` on host and VM |
 | V6 | Does connecting to a socket on a read-only `disk` device work in unprivileged containers on both LXD versions? | Lab |
+| V8 | Can a container reach the issuer's vsock listener, and as which CID? | Container connects to the host's listener; the listener logs the peer CID |
 | V7 | End-to-end: SPIRE 1.16 server and agent, VM and container, cluster with 3 members, migration during attestation | `test/` lab scripts, as the `lxd_iid` end-to-end runs |
 
 Proposed further lab coverage: a stress run (100 instances attesting at once against one issuer) and a chaos run (issuer restarts, LXD restarts, VM restarts and migrations during attestation) checking that every failure is clean and no wrong identity is ever issued.
 
-### Documentation (AGENTS.md rule 11)
+#### Gate results
+
+Driver: `test/lab/vsock/gates.sh` (probe: `test/lab/vsock/vprobe`). Run Dec 8, 2026 on Ubuntu 26.04.1, kernel 7.0.0, LXD 6.10.2, arm64, without `/dev/kvm`: the container gates ran; the VM gates did not.
+
+| Gate | Result |
+|---|---|
+| V3 **[E:V3]** | Passed for an unprivileged container in the `default` project and in another project, and for a privileged one. The peer UID is the host UID of container root (`volatile.idmap.current`; 0 if privileged), and its cgroup is `lxc.payload.<name>[/…]` or `lxc.payload.<project>_<name>[/…]`. A nested cgroup and a fresh cgroup2 mount stay under the payload. A host process has no such cgroup. `SO_PEERPIDFD` names the peer (kernel 7.0; kernels < 6.5 need the `pidfd_open` fallback). A privileged container can leave its cgroup in principle (TV11): not tried |
+| V4 **[E:V4]** | Passed on the host kernel: non-root gets `EACCES` binding vsock port 600, root can. Not run inside a VM guest |
+| V6 **[E:V6]** | Passed: unprivileged and privileged containers connect to a Unix socket on a read-only `disk` device |
+| V8 **[E:V8]** | A container reaches a host vsock listener through the loopback CID, and is seen as **CID 1**, not 2 or a VM's CID; with `CAP_NET_BIND_SERVICE` (privileged) from port 600 too, so the low-port rule does not exclude it. Unprivileged root cannot bind a low port. No VM has CID 1, so the lookup fails closed, but FR-VI2 now refuses CIDs 0–2 explicitly |
+| V1, V2, V5 | **Open**: need a KVM host |
+
+
 
 Setup Guide: issuer installation, key generation, distributing public keys, the container `disk` device (a profile), agent and server config. Operator's Guide: key rotation, issuer monitoring, new reason codes, troubleshooting identification. Architecture Guide: this design, its threat model, and a comparison with `lxd_iid`.
 
