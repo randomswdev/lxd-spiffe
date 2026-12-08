@@ -4,12 +4,12 @@ Dec 8, 2026 · @Bernardo Pastorelli
 
 | Field | Value |
 |---|---|
-| Status | Draft v0.1, for review. No code may be written until it is approved; gates V1–V7 (*Testing → Validation gates*) MUST be resolved before the code that depends on them |
+| Status | Draft v0.2, approved Dec 8, 2026. Gates V1–V6 (*Testing → Validation gates*) MUST be resolved before the code that depends on them (the issuer's identification) |
 | Components | Host issuer daemon + Agent NodeAttestor plugin + Server NodeAttestor plugin |
 | Plugin name | `lxd_vsock` (both sides) |
 | Binaries | `lxd-vsock-issuer` (LXD host, one per host or cluster member), `lxd-vsock-agent-plugin` (SPIRE Agent), `lxd-vsock-server-plugin` (SPIRE Server) |
 | Node definition | One LXD **instance** (container or virtual machine) running a SPIRE agent, as for `lxd_iid` |
-| Language / SDK | Go, `github.com/spiffe/spire-plugin-sdk`; LXD access through `internal/lxd` only (as `lxd_iid` FR-S17); JWT through `github.com/golang-jwt/jwt/v5` (already a direct dependency); vsock through `github.com/mdlayher/vsock` (**proposed new dependency**, MIT, pure Go, no CGO) |
+| Language / SDK | Go, `github.com/spiffe/spire-plugin-sdk`; LXD access through `internal/lxd` only (as `lxd_iid` FR-S17); JWT through `github.com/golang-jwt/jwt/v5` (already a direct dependency); vsock through `github.com/mdlayher/vsock` (new dependency, approved Dec 8, 2026; MIT, pure Go, no CGO) |
 | Hard constraints | No CGO; static binaries, linux/amd64 and linux/arm64; the agent MUST NOT need LXD tools, `lxd-agent` or devLXD |
 | Companion documents | `lxd-spire-plugins.md` (the `lxd_iid` spec: same ID conventions, threat-model method, selectors, LXD integration, policy); this spec only states what differs |
 
@@ -19,6 +19,7 @@ Dec 8, 2026 · @Bernardo Pastorelli
 
 | Version | Changes |
 |---|---|
+| v0.2 | Approved. `github.com/mdlayher/vsock` adopted; shared server code moved to `internal/plugin/server/lxdserver`; open points closed. |
 | v0.1 | Initial draft. Decisions taken with the owner on Dec 8, 2026: VMs **and** containers; JWT bound to a server nonce; server re-checks the JWT against the LXD API; static per-issuer public keys; only root in the instance may obtain a JWT; separate binaries. |
 
 ## Overview
@@ -329,8 +330,8 @@ Setup Guide: issuer installation, key generation, distributing public keys, the 
 4. Server plugin, then agent plugin, then the in-process test.
 5. Lab gate V7, documentation, release wiring (`.goreleaser.yaml`, Makefile, CI).
 
-### Open points for the reviewer
+### Decisions on the open points (Dec 8, 2026)
 
-1. The vsock library: `github.com/mdlayher/vsock` (proposed) versus raw `golang.org/x/sys/unix` sockets (no new dependency, ~100 more lines).
-2. Whether the issuer should also offer a JWKS endpoint for convenience (not proposed: keys stay operator-distributed, per the decision on static keys).
-3. Moving the shared server code (step 1) changes no behaviour but touches `lxd_iid`; the alternative is duplication, which this spec rejects.
+1. Vsock through `github.com/mdlayher/vsock`.
+2. No JWKS endpoint: keys stay operator-distributed.
+3. The shared server code moves to `internal/plugin/server/lxdserver` (implementation order, step 1).
