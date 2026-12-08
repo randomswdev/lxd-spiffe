@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/dihedron/lxd-spiffe/internal/plugin/server/lxdserver"
 	"net/http"
 	"strings"
 	"sync"
@@ -629,7 +630,7 @@ func TestFRS3Unreachable(t *testing.T) {
 		err  error
 		want bool
 	}{
-		"breaker open, wrapped": {err: fail(reasonLXDUnavailable, "%w", errBreakerOpen), want: true},
+		"breaker open, wrapped": {err: fail(reasonLXDUnavailable, "%w", lxdserver.ErrBreakerOpen), want: true},
 		"connection":            {err: down, want: true},
 		"timeout":               {err: &lxd.Error{Kind: lxd.KindTimeout, Err: errors.New("t")}, want: true},
 		"invalid response":      {err: &lxd.Error{Kind: lxd.KindProtocol, Err: errors.New("p")}, want: true},
@@ -736,3 +737,6 @@ func checkRefusedWith(t *testing.T, h *harness, err error, reason string) {
 		t.Errorf("last reason is not %s:\n%s", reason, log)
 	}
 }
+
+// down is an LXD that refuses connections.
+var down = &lxd.Error{Kind: lxd.KindConnection, Err: errors.New("connection refused")}

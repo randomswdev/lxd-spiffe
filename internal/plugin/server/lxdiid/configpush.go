@@ -81,7 +81,7 @@ func (a *attestation) configPush(ctx context.Context, m *match, r *lxdiidv1.Atte
 		return fail(reasonPayloadInvalid, "%v", err)
 	}
 	value := hex.EncodeToString(serverNonce)
-	instance := m.srv.id + "/" + m.inst.Project + "/" + m.instance
+	instance := m.srv.ID + "/" + m.inst.Project + "/" + m.instance
 	defer a.inflight.add(instance, key)()
 	start := time.Now()
 	defer func() { a.proof = time.Since(start) }()
@@ -135,7 +135,7 @@ func (a *attestation) cleanup(ctx context.Context, m *match, key string) {
 	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lxdSlack)
 	defer cancel()
 	inst, etag, err := m.client.Instance(cctx, m.inst.Project, m.instance)
-	m.srv.observe(cctx, err)
+	m.srv.Observe(cctx, err)
 	if err == nil {
 		err = a.patch(cctx, &match{srv: m.srv, client: m.client, inst: inst, etag: etag, instance: m.instance}, func(*api.Instance) map[string]*string {
 			return map[string]*string{key: nil}
@@ -156,7 +156,7 @@ func (a *attestation) patch(ctx context.Context, m *match, config func(*api.Inst
 	wait := retryBase
 	for retry := 0; ; retry++ {
 		err := m.client.PatchConfig(ctx, m.inst.Project, m.instance, etag, config(inst))
-		m.srv.observe(ctx, err)
+		m.srv.Observe(ctx, err)
 		switch {
 		case err == nil:
 			return nil
@@ -175,7 +175,7 @@ func (a *attestation) patch(ctx context.Context, m *match, config func(*api.Inst
 		}
 		wait = min(2*wait, retryCap)
 		if inst, etag, err = m.client.Instance(ctx, m.inst.Project, m.instance); err != nil {
-			m.srv.observe(ctx, err)
+			m.srv.Observe(ctx, err)
 			if ctx.Err() != nil {
 				return fail(reasonPreconditionFailed, retriesCut, err)
 			}

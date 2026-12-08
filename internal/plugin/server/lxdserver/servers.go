@@ -1,4 +1,4 @@
-package lxdiid
+package lxdserver
 
 import (
 	"context"
@@ -15,13 +15,13 @@ import (
 	"github.com/dihedron/lxd-spiffe/internal/lxd"
 )
 
-// lxdServer is one entry of servers: its client, and whether that client
+// Server is one entry of servers: its client, and whether that client
 // passed the capability check of FR-S12.
-type lxdServer struct {
-	id       string
-	projects []string
+type Server struct {
+	ID       string
+	Projects []string
 	// entry and devMode are the configuration the server was made from.
-	entry   ServerConfig
+	entry   Config
 	devMode bool
 	// conn makes the client; for a bearer entry it holds the token read last.
 	conn      lxd.Config
@@ -43,11 +43,11 @@ type fileStamp struct {
 	size int64
 }
 
-func newLXDServer(ctx context.Context, id string, sc ServerConfig, devMode bool, b breakerSettings) (*lxdServer, error) {
-	s := &lxdServer{
-		breaker:  breaker{breakerSettings: b, now: time.Now, wait: b.open},
-		id:       id,
-		projects: sc.Projects,
+func New(ctx context.Context, id string, sc Config, devMode bool, b BreakerSettings) (*Server, error) {
+	s := &Server{
+		breaker:  breaker{BreakerSettings: b, now: time.Now, wait: b.Open},
+		ID:       id,
+		Projects: sc.Projects,
 		entry:    sc,
 		devMode:  devMode,
 		conn: lxd.Config{
@@ -73,19 +73,19 @@ func newLXDServer(ctx context.Context, id string, sc ServerConfig, devMode bool,
 	return s, err
 }
 
-// sameAs reports whether o was made from the same configuration.
-func (s *lxdServer) sameAs(o *lxdServer) bool {
-	return reflect.DeepEqual(s.entry, o.entry) && s.devMode == o.devMode && s.breaker.breakerSettings == o.breaker.breakerSettings
+// SameAs reports whether o was made from the same configuration.
+func (s *Server) SameAs(o *Server) bool {
+	return reflect.DeepEqual(s.entry, o.entry) && s.devMode == o.devMode && s.breaker.BreakerSettings == o.breaker.BreakerSettings
 }
 
-// checked returns the server's client once it passed the capability check
+// Checked returns the server's client once it passed the capability check
 // (FR-S12): GET /1.0 on first use and after every reconnect; a refused
 // server fails closed, logged once. A bearer token is re-read when its
 // file changes, and once after a 403 before failing (FR-S19).
-func (s *lxdServer) checked(ctx context.Context) (*lxd.Client, error) {
+func (s *Server) Checked(ctx context.Context) (*lxd.Client, error) {
 	trial, err := s.breaker.allow()
 	if err != nil {
-		return nil, fmt.Errorf("server %s: %w", s.id, err)
+		return nil, fmt.Errorf("server %s: %w", s.ID, err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -122,9 +122,9 @@ func (s *lxdServer) checked(ctx context.Context) (*lxd.Client, error) {
 	return s.client, nil
 }
 
-// observe tells the breaker how an LXD call through this server went; a
+// Observe tells the breaker how an LXD call through this server went; a
 // call cut short by the attestation's own deadline says nothing of LXD.
-func (s *lxdServer) observe(ctx context.Context, err error) {
+func (s *Server) Observe(ctx context.Context, err error) {
 	if ctx.Err() == nil {
 		s.breaker.observe(err)
 	}
@@ -133,13 +133,13 @@ func (s *lxdServer) observe(ctx context.Context, err error) {
 // warnIdentity warns, after a server's check, when the plugin's LXD identity
 // appears to hold server administrator rights (SEC-16, gate L9); a server
 // without the endpoint is skipped.
-func (s *lxdServer) warnIdentity(ctx context.Context) {
+func (s *Server) warnIdentity(ctx context.Context) {
 	info, err := s.client.CurrentIdentity(ctx)
 	if err != nil {
 		return
 	}
 	for _, w := range identityWarnings(info) {
-		slog.Warn("the LXD identity has more rights than the attestor needs (SEC-16)", "server_id", s.id, "finding", w)
+		slog.Warn("the LXD identity has more rights than the attestor needs (SEC-16)", "server_id", s.ID, "finding", w)
 	}
 }
 
@@ -160,7 +160,7 @@ func identityWarnings(info *api.IdentityInfo) []string {
 }
 
 // reconnect makes a new client, to be checked again.
-func (s *lxdServer) reconnect(ctx context.Context) error {
+func (s *Server) reconnect(ctx context.Context) error {
 	client, err := lxd.Connect(ctx, s.conn)
 	if err != nil {
 		return err
@@ -171,7 +171,7 @@ func (s *lxdServer) reconnect(ctx context.Context) error {
 
 // check reads GET /1.0 and requires trust and the API extensions, with
 // auth_bearer for a bearer entry.
-func (s *lxdServer) check(ctx context.Context) error {
+func (s *Server) check(ctx context.Context) error {
 	srv, err := s.client.Server(ctx)
 	// only the call tells of LXD's health; the verdict below is about trust
 	s.breaker.observe(err)
@@ -186,16 +186,16 @@ func (s *lxdServer) check(ctx context.Context) error {
 }
 
 // refuse logs a refusal the first time it happens in a row.
-func (s *lxdServer) refuse(err error) error {
+func (s *Server) refuse(err error) error {
 	if msg := err.Error(); msg != s.lastErr {
-		slog.Error("refusing to attest through an LXD server", "server_id", s.id, "error", msg)
+		slog.Error("refusing to attest through an LXD server", "server_id", s.ID, "error", msg)
 		s.lastErr = msg
 	}
-	return fmt.Errorf("server %s: %w", s.id, err)
+	return fmt.Errorf("server %s: %w", s.ID, err)
 }
 
 // rotate re-reads the token and reconnects; the new client is checked again.
-func (s *lxdServer) rotate(ctx context.Context) error {
+func (s *Server) rotate(ctx context.Context) error {
 	if err := s.readToken(); err != nil {
 		return err
 	}
@@ -203,7 +203,7 @@ func (s *lxdServer) rotate(ctx context.Context) error {
 }
 
 // readToken reads the bearer token (SEC-08) and refuses an unsigned one.
-func (s *lxdServer) readToken() error {
+func (s *Server) readToken() error {
 	stamp := statFile(s.tokenFile)
 	token, err := lxd.ReadSecretFile(s.tokenFile)
 	if err != nil {
@@ -216,7 +216,7 @@ func (s *lxdServer) readToken() error {
 	return nil
 }
 
-func (s *lxdServer) tokenChanged() bool {
+func (s *Server) tokenChanged() bool {
 	return statFile(s.tokenFile) != s.tokenStamp
 }
 

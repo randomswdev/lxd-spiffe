@@ -92,15 +92,15 @@ func TestConfigureDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := p.current()
-	if b := s.limits.breaker; b.threshold != 5 || b.open != 5*time.Second || b.maxOpen != time.Minute {
+	if b := s.limits.Breaker; b.Threshold != 5 || b.Open != 5*time.Second || b.MaxOpen != time.Minute {
 		t.Errorf("FR-S15 breaker defaults: %+v", b)
 	}
 	if s.mode != "file_pull" || s.proofTimeout != 10*time.Second || s.proofDir != "/run/spire/lxd" || !s.reattest ||
-		s.limits.maxInflight != 16 || s.limits.ratePerSec != 20 ||
+		s.limits.MaxInflight != 16 || s.limits.RatePerSec != 20 ||
 		s.selectors.Enable != nil || s.trustDomain != "example.org" || s.devMode {
 		t.Errorf("defaults: %+v", s)
 	}
-	if len(s.servers) != 1 || s.servers[0].id != "lxd-prod" || len(s.servers[0].projects) != 1 {
+	if len(s.servers) != 1 || s.servers[0].ID != "lxd-prod" || len(s.servers[0].Projects) != 1 {
 		t.Fatalf("servers: %+v", s.servers)
 	}
 	path, err := s.agentPath("lxd-prod", "fbf73246-b07c-4291-afd9-12ae2be70828")

@@ -9,6 +9,7 @@ package lxdiid
 import (
 	"context"
 	"errors"
+	"github.com/dihedron/lxd-spiffe/internal/plugin/server/lxdserver"
 	"log/slog"
 	"sync"
 	"time"
@@ -32,7 +33,7 @@ type Plugin struct {
 	// inflight and limiter outlive Configure, like the attestations they
 	// track (SEC-09).
 	inflight *challenges
-	limiter  *limiter
+	limiter  *lxdserver.Limiter
 }
 
 // New returns an unconfigured Plugin.
@@ -62,9 +63,9 @@ func (p *Plugin) Configure(ctx context.Context, req *configv1.ConfigureRequest) 
 		s.servers = keepServers(p.settings.servers, s.servers)
 	}
 	if p.limiter == nil {
-		p.limiter = newLimiter(s.limits, time.Now)
+		p.limiter = lxdserver.NewLimiter(s.limits, time.Now)
 	} else {
-		p.limiter.update(s.limits)
+		p.limiter.Update(s.limits)
 	}
 	s.limiter = p.limiter
 	p.settings = s
@@ -73,10 +74,10 @@ func (p *Plugin) Configure(ctx context.Context, req *configv1.ConfigureRequest) 
 
 // keepServers returns fresh, where an entry unchanged since old is old's
 // server, with its client, its check and its breaker (FR-S15).
-func keepServers(old, fresh []*lxdServer) []*lxdServer {
+func keepServers(old, fresh []*lxdserver.Server) []*lxdserver.Server {
 	for i, srv := range fresh {
 		for _, o := range old {
-			if o.id == srv.id && o.sameAs(srv) {
+			if o.ID == srv.ID && o.SameAs(srv) {
 				fresh[i] = o
 			}
 		}
@@ -101,14 +102,14 @@ func (p *Plugin) Attest(stream nodeattestorv1.NodeAttestor_AttestServer) error {
 	}
 	start := time.Now()
 	log := slog.Default().With("correlation_id", newCorrelationID())
-	release, ok := s.limiter.acquire()
+	release, ok := s.limiter.Acquire()
 	if !ok {
 		// before any LXD call (SEC-09)
-		log.Error("attestation refused", "outcome", "failure", "reason_code", reasonRateLimited, "inflight", s.limiter.inflight())
+		log.Error("attestation refused", "outcome", "failure", "reason_code", reasonRateLimited, "inflight", s.limiter.Inflight())
 		return status.Error(codes.PermissionDenied, "attestation failed")
 	}
 	defer release()
-	a := &attestation{s: s, stream: stream, inflight: p.inflight, log: log.With("inflight", s.limiter.inflight()), start: start}
+	a := &attestation{s: s, stream: stream, inflight: p.inflight, log: log.With("inflight", s.limiter.Inflight()), start: start}
 	attrs, err := a.run(stream.Context())
 	if err != nil {
 		reason := reasonPolicyDenied

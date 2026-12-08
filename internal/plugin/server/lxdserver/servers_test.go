@@ -1,4 +1,4 @@
-package lxdiid
+package lxdserver
 
 import (
 	"context"
@@ -15,15 +15,15 @@ import (
 // otherToken is a second signed token, as a rotation issues.
 const otherToken = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzcGlyZTIifQ.c2lnbmF0dXJl"
 
-func fakeServer(t *testing.T, fake *fakelxd.Server, f testFiles, bearer bool) *lxdServer {
+func fakeServer(t *testing.T, fake *fakelxd.Server, f testFiles, bearer bool) *Server {
 	t.Helper()
-	sc := ServerConfig{URL: fake.URL, ServerCertFingerprint: fake.Fingerprint(), Projects: []string{"default"}}
+	sc := Config{URL: fake.URL, ServerCertFingerprint: fake.Fingerprint(), Projects: []string{"default"}}
 	if bearer {
 		sc.BearerTokenFile = f.token
 	} else {
 		sc.ClientCertFile, sc.ClientKeyFile = f.cert, f.key
 	}
-	s, err := newLXDServer(context.Background(), "lab", sc, false, breakerSettings{threshold: 5, open: 5 * time.Second, maxOpen: time.Minute})
+	s, err := New(context.Background(), "lab", sc, false, BreakerSettings{Threshold: 5, Open: 5 * time.Second, MaxOpen: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestFRS12CheckedOnce(t *testing.T) {
 	fake.SetExtensions(lxd.RequiredExtensions...)
 	s := fakeServer(t, fake, newTestFiles(t), false)
 	for range 3 {
-		if _, err := s.checked(context.Background()); err != nil {
+		if _, err := s.Checked(context.Background()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -65,7 +65,7 @@ func TestFRS12RefusedServer(t *testing.T) {
 	fake.SetExtensions("projects", "instance_generation_id")
 	s := fakeServer(t, fake, newTestFiles(t), false)
 	for range 2 {
-		if _, err := s.checked(context.Background()); err == nil || !strings.Contains(err.Error(), "api_filtering") {
+		if _, err := s.Checked(context.Background()); err == nil || !strings.Contains(err.Error(), "api_filtering") {
 			t.Fatalf("missing api_filtering: %v", err)
 		}
 	}
@@ -79,7 +79,7 @@ func TestFRS19BearerNeedsExtension(t *testing.T) {
 	fake := fakelxd.NewAssumed(t)
 	fake.SetExtensions(lxd.RequiredExtensions...)
 	s := fakeServer(t, fake, newTestFiles(t), true)
-	if _, err := s.checked(context.Background()); err == nil || !strings.Contains(err.Error(), "auth_bearer") {
+	if _, err := s.Checked(context.Background()); err == nil || !strings.Contains(err.Error(), "auth_bearer") {
 		t.Fatalf("missing auth_bearer: %v", err)
 	}
 }
@@ -91,7 +91,7 @@ func TestFRS19TokenRotation(t *testing.T) {
 	fake.SetExtensions(append(lxd.RequiredExtensions, "auth_bearer")...)
 	f := newTestFiles(t)
 	s := fakeServer(t, fake, f, true)
-	if _, err := s.checked(context.Background()); err != nil {
+	if _, err := s.Checked(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(f.token, []byte(otherToken), 0o600); err != nil {
@@ -101,7 +101,7 @@ func TestFRS19TokenRotation(t *testing.T) {
 	if err := os.Chtimes(f.token, later, later); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.checked(context.Background()); err != nil {
+	if _, err := s.Checked(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if n, auth := serverReads(fake); n != 2 || auth != "Bearer "+otherToken {
@@ -119,27 +119,27 @@ func TestFRS15TrialOnUnreadableToken(t *testing.T) {
 	s := fakeServer(t, fake, f, true)
 	c := &clock{t: time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)}
 	s.breaker.now = c.now
-	for range s.breaker.threshold {
+	for range s.breaker.Threshold {
 		s.breaker.observe(down)
 	}
-	c.advance(s.breaker.open)
+	c.advance(s.breaker.Open)
 	if err := os.Remove(f.token); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.checked(context.Background()); err == nil || errors.Is(err, errBreakerOpen) {
+	if _, err := s.Checked(context.Background()); err == nil || errors.Is(err, ErrBreakerOpen) {
 		t.Fatalf("the trial: %v, want the token's error", err)
 	}
-	if _, err := s.checked(context.Background()); !errors.Is(err, errBreakerOpen) {
+	if _, err := s.Checked(context.Background()); !errors.Is(err, ErrBreakerOpen) {
 		t.Fatalf("after the failed trial: %v, want the breaker open", err)
 	}
 	if err := os.WriteFile(f.token, []byte(otherToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	c.advance(2 * s.breaker.open)
-	if _, err := s.checked(context.Background()); err != nil {
+	c.advance(2 * s.breaker.Open)
+	if _, err := s.Checked(context.Background()); err != nil {
 		t.Fatalf("after the token came back: %v", err)
 	}
-	if _, err := s.checked(context.Background()); err != nil {
+	if _, err := s.Checked(context.Background()); err != nil {
 		t.Errorf("the breaker did not close: %v", err)
 	}
 }
@@ -151,7 +151,7 @@ func TestFRS19RereadAfter403(t *testing.T) {
 	fake.SetExtensions(append(lxd.RequiredExtensions, "auth_bearer")...)
 	fake.ExpireBearerAt(time.Now().Add(-time.Second))
 	s := fakeServer(t, fake, newTestFiles(t), true)
-	_, err := s.checked(context.Background())
+	_, err := s.Checked(context.Background())
 	if lxd.KindOf(err) != lxd.KindAuth {
 		t.Fatalf("expired token: kind %q (%v)", lxd.KindOf(err), err)
 	}
@@ -168,8 +168,8 @@ func TestFRS20KeepAlive(t *testing.T) {
 	if fakeServer(t, fake, f, false).conn.KeepAlive {
 		t.Error("keep_alive on by default")
 	}
-	sc := ServerConfig{URL: fake.URL, ServerCertFingerprint: fake.Fingerprint(), Projects: []string{"default"}, ClientCertFile: f.cert, ClientKeyFile: f.key, KeepAlive: true}
-	s, err := newLXDServer(context.Background(), "lab", sc, false, breakerSettings{threshold: 5, open: 5 * time.Second, maxOpen: time.Minute})
+	sc := Config{URL: fake.URL, ServerCertFingerprint: fake.Fingerprint(), Projects: []string{"default"}, ClientCertFile: f.cert, ClientKeyFile: f.key, KeepAlive: true}
+	s, err := New(context.Background(), "lab", sc, false, BreakerSettings{Threshold: 5, Open: 5 * time.Second, MaxOpen: time.Minute})
 	if err != nil || !s.conn.KeepAlive {
 		t.Errorf("keep_alive = true: conn.KeepAlive = %v, %v", s.conn.KeepAlive, err)
 	}

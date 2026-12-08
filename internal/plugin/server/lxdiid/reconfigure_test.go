@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	configv1 "github.com/spiffe/spire-plugin-sdk/proto/spire/service/common/config/v1"
 )
@@ -29,16 +28,16 @@ func TestSEC09ReconfigureKeepsLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	release, ok := p.current().limiter.acquire()
+	release, ok := p.current().limiter.Acquire()
 	if !ok {
 		t.Fatal("no slot")
 	}
 	reconfigure(t, p, hcl)
-	if _, ok := p.current().limiter.acquire(); ok {
+	if _, ok := p.current().limiter.Acquire(); ok {
 		t.Error("a second attestation got a slot after the reconfiguration")
 	}
 	release()
-	if _, ok := p.current().limiter.acquire(); !ok {
+	if _, ok := p.current().limiter.Acquire(); !ok {
 		t.Error("no slot after the first attestation ended")
 	}
 }
@@ -60,39 +59,11 @@ func TestFRS15ReconfigureKeepsServer(t *testing.T) {
 	}
 	reconfigure(t, p, hclConfig(f, "limits {\n  breaker_threshold = 3\n}", ""))
 	second := p.current().servers[0]
-	if second == first || second.breaker.threshold != 3 {
+	if second == first || second.SameAs(first) {
 		t.Error("new breaker settings kept the old server")
 	}
 	reconfigure(t, p, strings.Replace(hclConfig(f, "limits {\n  breaker_threshold = 3\n}", ""), `["spire-nodes"]`, `["spire-nodes", "other"]`, 1))
 	if p.current().servers[0] == second {
 		t.Error("a changed entry kept the old server")
-	}
-}
-
-// TestSEC09LimiterUpdate: new limits apply to the next attestations; those
-// running keep their slots.
-func TestSEC09LimiterUpdate(t *testing.T) {
-	c := &clock{t: time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)}
-	l := newLimiter(limitSettings{maxInflight: 2, ratePerSec: 100}, c.now)
-	r1, _ := l.acquire()
-	r2, _ := l.acquire()
-	l.update(limitSettings{maxInflight: 1, ratePerSec: 100})
-	r1()
-	if _, ok := l.acquire(); ok {
-		t.Error("a slot over the new max_inflight")
-	}
-	r2()
-	if _, ok := l.acquire(); !ok {
-		t.Error("no slot under the new max_inflight")
-	}
-	l.update(limitSettings{maxInflight: 3, ratePerSec: 1})
-	if l.inflight() != 1 {
-		t.Errorf("%d running, want 1", l.inflight())
-	}
-	if _, ok := l.acquire(); !ok {
-		t.Error("no token right after lowering the rate")
-	}
-	if _, ok := l.acquire(); ok {
-		t.Error("a token over the new rate")
 	}
 }

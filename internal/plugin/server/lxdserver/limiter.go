@@ -1,15 +1,15 @@
-package lxdiid
+package lxdserver
 
 import (
 	"sync"
 	"time"
 )
 
-// limiter enforces SEC-09: a cap on concurrent attestations and a global
+// Limiter enforces SEC-09: a cap on concurrent attestations and a global
 // token bucket. Nothing is keyed on the claim, which is unauthenticated
 // until the proof. It outlives a reconfiguration: update changes its
 // limits, and the attestations running keep their slots.
-type limiter struct {
+type Limiter struct {
 	now func() time.Time
 
 	mu      sync.Mutex
@@ -20,27 +20,27 @@ type limiter struct {
 	last    time.Time
 }
 
-func newLimiter(l limitSettings, now func() time.Time) *limiter {
-	return &limiter{
+func NewLimiter(l Limits, now func() time.Time) *Limiter {
+	return &Limiter{
 		now:    now,
-		max:    l.maxInflight,
-		rate:   float64(l.ratePerSec),
-		tokens: float64(l.ratePerSec),
+		max:    l.MaxInflight,
+		rate:   float64(l.RatePerSec),
+		tokens: float64(l.RatePerSec),
 		last:   now(),
 	}
 }
 
-// update applies new limits to the attestations that follow.
-func (l *limiter) update(s limitSettings) {
+// Update applies new limits to the attestations that follow.
+func (l *Limiter) Update(s Limits) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.max, l.rate = s.maxInflight, float64(s.ratePerSec)
+	l.max, l.rate = s.MaxInflight, float64(s.RatePerSec)
 	l.tokens = min(l.tokens, l.rate)
 }
 
-// acquire takes a slot and a token, or refuses at once; release frees the
+// Acquire takes a slot and a token, or refuses at once; release frees the
 // slot.
-func (l *limiter) acquire() (release func(), ok bool) {
+func (l *Limiter) Acquire() (release func(), ok bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.running >= l.max || !l.take() {
@@ -54,8 +54,8 @@ func (l *limiter) acquire() (release func(), ok bool) {
 	}, true
 }
 
-// inflight is the number of attestations running.
-func (l *limiter) inflight() int {
+// Inflight is the number of attestations running.
+func (l *Limiter) Inflight() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.running
@@ -63,7 +63,7 @@ func (l *limiter) inflight() int {
 
 // take takes a token from the bucket, refilled at rate per second; l.mu is
 // held.
-func (l *limiter) take() bool {
+func (l *Limiter) take() bool {
 	now := l.now()
 	l.tokens = min(l.rate, l.tokens+now.Sub(l.last).Seconds()*l.rate)
 	l.last = now

@@ -1,4 +1,4 @@
-package lxdiid
+package lxdserver
 
 import (
 	"encoding/json"
@@ -15,12 +15,12 @@ import (
 
 var down = &lxd.Error{Kind: lxd.KindConnection, Err: errors.New("connection refused")}
 
-// TestFRS15BreakerStates: threshold failures open the breaker; after open
-// one trial goes through; a failed trial doubles the wait, up to maxOpen;
+// TestFRS15BreakerStates: Threshold failures open the breaker; after open
+// one trial goes through; a failed trial doubles the wait, up to MaxOpen;
 // a success closes it. Answers such as a 404 are successes.
 func TestFRS15BreakerStates(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 23, 12, 0, 0, 0, time.UTC)}
-	b := &breaker{breakerSettings: breakerSettings{threshold: 2, open: time.Second, maxOpen: 3 * time.Second}, now: c.now, wait: time.Second}
+	b := &breaker{BreakerSettings: BreakerSettings{Threshold: 2, Open: time.Second, MaxOpen: 3 * time.Second}, now: c.now, wait: time.Second}
 	allowed := func() (bool, bool) {
 		trial, err := b.allow()
 		return err == nil, trial

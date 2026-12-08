@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"github.com/dihedron/lxd-spiffe/internal/plugin/server/lxdserver"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -110,7 +111,7 @@ type attestation struct {
 
 // match is the one instance the claim resolved to (FR-S3).
 type match struct {
-	srv      *lxdServer
+	srv      *lxdserver.Server
 	client   *lxd.Client
 	inst     *api.Instance
 	etag     string // inst's, the If-Match of the challenge write (FR-S14)
@@ -146,9 +147,9 @@ func (a *attestation) run(ctx context.Context) (*nodeattestorv1.AgentAttributes,
 	if err != nil {
 		return nil, err
 	}
-	a.log = a.log.With("server_id", m.srv.id, "project", m.inst.Project)
+	a.log = a.log.With("server_id", m.srv.ID, "project", m.inst.Project)
 	a.policy = a.s.policy
-	a.policy.Projects = m.srv.projects
+	a.policy.Projects = m.srv.Projects
 	a.hint = typeHint(r.GetInstanceType())
 	decision, err := policy.Check(m.inst, a.policy, mode, a.hint)
 	if err != nil {
@@ -213,10 +214,10 @@ func lxdReason(err error) string {
 }
 
 // client returns a server's checked client, or the failure of its check.
-func client(ctx context.Context, srv *lxdServer) (*lxd.Client, error) {
+func client(ctx context.Context, srv *lxdserver.Server) (*lxd.Client, error) {
 	cctx, cancel := context.WithTimeout(ctx, lxdCallTimeout)
 	defer cancel()
-	c, err := srv.checked(cctx)
+	c, err := srv.Checked(cctx)
 	switch {
 	case errors.Is(err, lxd.ErrMissingExtensions):
 		return nil, fail(reasonExtensionMissing, "%w", err)
@@ -232,7 +233,7 @@ func unreachable(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	if errors.Is(err, errBreakerOpen) {
+	if errors.Is(err, lxdserver.ErrBreakerOpen) {
 		return true
 	}
 	var e *lxd.Error
@@ -249,11 +250,11 @@ func unreachable(ctx context.Context, err error) bool {
 // skip reports whether the attestation goes on without srv, which err says
 // cannot be reached (FR-S3, FR-S18). The proof still shows that the caller
 // is inside the matched instance; proof_mode none has only the claim.
-func (a *attestation) skip(ctx context.Context, srv *lxdServer, err error) bool {
+func (a *attestation) skip(ctx context.Context, srv *lxdserver.Server, err error) bool {
 	if a.s.mode == modeNone || !unreachable(ctx, err) {
 		return false
 	}
-	a.log.Warn("skipping an LXD server that cannot be reached", "server_id", srv.id, "error", err.Error())
+	a.log.Warn("skipping an LXD server that cannot be reached", "server_id", srv.ID, "error", err.Error())
 	return true
 }
 
@@ -265,7 +266,7 @@ func (a *attestation) resolve(ctx context.Context, c *lxdiidv1.Claim) (*match, e
 	scoped, skipped := false, false
 servers:
 	for _, srv := range a.s.servers {
-		projects := srv.projects
+		projects := srv.Projects
 		if c.GetProject() != "" {
 			if !slices.Contains(projects, c.GetProject()) {
 				continue
@@ -285,7 +286,7 @@ servers:
 			cctx, cancel := context.WithTimeout(ctx, lxdCallTimeout)
 			inst, etag, err := cl.Instance(cctx, p, c.GetInstanceName())
 			cancel()
-			srv.observe(ctx, err)
+			srv.Observe(ctx, err)
 			switch {
 			case lxd.KindOf(err) == lxd.KindNotFound:
 				continue
@@ -293,7 +294,7 @@ servers:
 				skipped = true
 				continue servers
 			case err != nil:
-				return nil, fail(lxdReason(err), "server %s, project %s: %v", srv.id, p, err)
+				return nil, fail(lxdReason(err), "server %s, project %s: %v", srv.ID, p, err)
 			case c.GetCloudInitInstanceId() != "" && inst.ExpandedConfig["volatile.cloud-init.instance-id"] != c.GetCloudInitInstanceId():
 				continue
 			}
@@ -327,20 +328,20 @@ servers:
 			}
 			return err
 		}
-		for _, p := range srv.projects {
+		for _, p := range srv.Projects {
 			names, err := a.listByUUID(ctx, cl, srv, p, uuid)
 			if err != nil {
 				if srv != m.srv && a.skip(ctx, srv, err) {
 					continue servers
 				}
-				return fail(lxdReason(err), "server %s, project %s: listing by uuid: %v", srv.id, p, err)
+				return fail(lxdReason(err), "server %s, project %s: listing by uuid: %v", srv.ID, p, err)
 			}
 			for _, n := range names {
-				found = append(found, srv.id+"/"+p+"/"+n)
+				found = append(found, srv.ID+"/"+p+"/"+n)
 			}
 		}
 	}
-	if len(found) != 1 || found[0] != m.srv.id+"/"+m.inst.Project+"/"+m.instance {
+	if len(found) != 1 || found[0] != m.srv.ID+"/"+m.inst.Project+"/"+m.instance {
 		return fail(reasonAmbiguous, "instances with the resolved uuid: %v", found)
 	}
 	return nil
@@ -350,13 +351,13 @@ servers:
 // answers with 404, deleted or not viewable, has none that could attest
 // either: it is skipped with a warning, except with proof_mode none, whose
 // only evidence is the claim (FR-S18).
-func (a *attestation) listByUUID(ctx context.Context, cl *lxd.Client, srv *lxdServer, p, uuid string) ([]string, error) {
+func (a *attestation) listByUUID(ctx context.Context, cl *lxd.Client, srv *lxdserver.Server, p, uuid string) ([]string, error) {
 	cctx, cancel := context.WithTimeout(ctx, lxdCallTimeout)
 	defer cancel()
 	names, err := cl.InstancesByUUID(cctx, p, uuid)
-	srv.observe(ctx, err)
+	srv.Observe(ctx, err)
 	if lxd.KindOf(err) == lxd.KindNotFound && a.s.mode != modeNone {
-		a.log.Warn("skipping a project the LXD identity cannot read", "server_id", srv.id, "project", p, "error", err.Error())
+		a.log.Warn("skipping a project the LXD identity cannot read", "server_id", srv.ID, "project", p, "error", err.Error())
 		return nil, nil
 	}
 	return names, err
@@ -418,7 +419,7 @@ func (a *attestation) filePull(ctx context.Context, m *match, r *lxdiidv1.Attest
 		return fail(reasonProofMismatch, "the proof's content is not the expected proof")
 	}
 	dir, err := m.client.File(pctx, m.inst.Project, m.instance, a.s.proofDir)
-	m.srv.observe(pctx, err)
+	m.srv.Observe(pctx, err)
 	switch {
 	case err != nil:
 		return fail(reasonProofMismatch, "reading the proof directory: %v", err)
@@ -466,7 +467,7 @@ func readProof(ctx context.Context, m *match, path string, isVM bool) (*lxd.File
 	reason := reasonProofTimeout
 	for {
 		file, err := m.client.File(ctx, m.inst.Project, m.instance, path)
-		m.srv.observe(ctx, err)
+		m.srv.Observe(ctx, err)
 		kind := lxd.KindOf(err)
 		switch {
 		case err == nil:
@@ -496,7 +497,7 @@ func readProof(ctx context.Context, m *match, path string, isVM bool) (*lxd.File
 // SEC-06).
 func (a *attestation) reverify(ctx context.Context, m *match) error {
 	again, _, err := m.client.Instance(ctx, m.inst.Project, m.instance)
-	m.srv.observe(ctx, err)
+	m.srv.Observe(ctx, err)
 	switch {
 	case lxd.KindOf(err) == lxd.KindNotFound:
 		return fail(reasonNotFound, "the instance is gone after the proof")
@@ -525,10 +526,10 @@ func unchanged(first, again *api.Instance, when string) error {
 // identity builds the agent's SPIFFE ID and selectors (FR-S7, FR-S8,
 // FR-S9), from the decision read only (FR-S4).
 func (a *attestation) identity(ctx context.Context, m *match, uuid string) (*nodeattestorv1.AgentAttributes, error) {
-	in := selectors.Input{ServerID: m.srv.id, Instance: m.inst}
+	in := selectors.Input{ServerID: m.srv.ID, Instance: m.inst}
 	if selectors.NeedsNetworkProject(a.s.selectors, m.inst) {
 		p, _, err := m.client.Project(ctx, m.inst.Project)
-		m.srv.observe(ctx, err)
+		m.srv.Observe(ctx, err)
 		if err != nil {
 			return nil, fail(reasonProjectUnreadable, "reading project %s: %v", m.inst.Project, err)
 		}
@@ -544,7 +545,7 @@ func (a *attestation) identity(ctx context.Context, m *match, uuid string) (*nod
 	for _, o := range omitted {
 		a.log.Warn("selector omitted", "selector", o.Selector, "why", o.Reason)
 	}
-	path, err := a.s.agentPath(m.srv.id, uuid)
+	path, err := a.s.agentPath(m.srv.ID, uuid)
 	if err != nil {
 		return nil, fail(reasonPolicyDenied, "%v", err)
 	}

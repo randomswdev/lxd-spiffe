@@ -1,4 +1,4 @@
-package lxdiid
+package lxdserver
 
 import (
 	"errors"
@@ -8,15 +8,15 @@ import (
 	"github.com/dihedron/lxd-spiffe/internal/lxd"
 )
 
-// errBreakerOpen refuses an attestation through a server whose breaker is
-// open: no LXD call is made (FR-S15, T11).
-var errBreakerOpen = errors.New("the circuit breaker is open after LXD failures")
+// ErrBreakerOpen refuses an attestation through a server whose breaker is
+// Open: no LXD call is made (FR-S15, T11).
+var ErrBreakerOpen = errors.New("the circuit breaker is open after LXD failures")
 
-// breaker is a server's circuit breaker (FR-S15): threshold transport
+// breaker is a server's circuit breaker (FR-S15): Threshold transport
 // failures in a row open it for wait, which doubles at each reopening up to
-// maxOpen; then one trial goes through, and its success closes it.
+// MaxOpen; then one trial goes through, and its success closes it.
 type breaker struct {
-	breakerSettings
+	BreakerSettings
 	now func() time.Time
 
 	mu        sync.Mutex
@@ -32,10 +32,10 @@ func (b *breaker) allow() (trial bool, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	switch {
-	case b.failures < b.threshold:
+	case b.failures < b.Threshold:
 		return false, nil
 	case b.trial || b.now().Before(b.openUntil):
-		return false, errBreakerOpen
+		return false, ErrBreakerOpen
 	}
 	b.trial = true
 	return true, nil
@@ -47,13 +47,13 @@ func (b *breaker) observe(err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if !transportFailure(err) {
-		b.failures, b.trial, b.wait = 0, false, b.open
+		b.failures, b.trial, b.wait = 0, false, b.Open
 		return
 	}
 	b.failures++
-	if b.failures >= b.threshold {
+	if b.failures >= b.Threshold {
 		if b.trial {
-			b.wait = min(2*b.wait, b.maxOpen)
+			b.wait = min(2*b.wait, b.MaxOpen)
 		}
 		b.trial = false
 		b.openUntil = b.now().Add(b.wait)
